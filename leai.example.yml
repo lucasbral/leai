@@ -70,7 +70,7 @@ object_types:
 # 6. CONFIGURAÇÃO DE IA (LLMs para Auto-Enriquecimento e Assistente)
 # ------------------------------------------------------------------------------
 ai:
-  default_provider: "ollama" # "ollama", "local", "openai", "gemini", "anthropic", "deepseek", "qwen", "kimi", "grok"
+  default_provider: "ollama" # "ollama", "local", "openai", "gemini", "anthropic", "deepseek", "qwen", "kimi", "grok", "gateway"
   temperature: 0.2           # Temperatura padrão global (0.0 mais determinístico, 1.0 mais criativo)
   timeout: 300.0             # Timeout padrão global em segundos para respostas do LLM
   max_history_turns: 15      # Número máximo de turnos mantidos na memória do chat (padrão: 15)
@@ -123,6 +123,29 @@ ai:
       api_key: "${GROK_API_KEY}"
       base_url: "https://api.x.ai/v1"
       model: "grok-2-latest"
+    # gateway:                                   # Gateway de IA Assíncrono genérico (qualquer nome pode usar protocol: "async_gateway")
+    #   protocol: "async_gateway"                # Ativa o cliente de contrato fechado com roteamento sync/async
+    #   base_url: "${AI_GATEWAY_URL}"            # URL base do gateway (ex: https://gateway.exemplo.com/v1/ai-platform)
+    #   api_key: "${AI_GATEWAY_TOKEN}"           # Token Bearer / JWT de serviço
+    #   model: "${AI_GATEWAY_MODEL}"             # Identificador do modelo servido pelo gateway
+    #   temperature: 0.05                        # Temperatura padrão (fixada em 0 em chamadas json_schema)
+    #   max_tokens: 3072                         # Teto de tokens gerados
+    #   execution_mode: "auto"                   # "auto" (sync <= sync_char_limit, senão async), "sync" ou "async"
+    #   sync_char_limit: 8000                    # Limite de caracteres acima do qual roteia para fila assíncrona
+    #   sync_timeout: 45.0                       # Timeout do cliente (segundos) na rota síncrona
+    #   poll_interval: 2.5                       # Intervalo (segundos) entre consultas de resultado assíncrono
+    #   max_poll_time: 900.0                     # Tempo máximo de espera (segundos) antes de cancelar o job
+    #   max_retries: 5                           # Tentativas em HTTP 429 ou 503 respeitando Retry-After
+    #   tool_calling: "json_schema"              # "json_schema" (estruturado), "prompt" ou "disabled"
+    #   ssl_verify: true                         # Mantenha true em produção; use ca_bundle para CA corporativa
+    #   ca_bundle: "${AI_GATEWAY_CA_BUNDLE:-}"   # Caminho opcional para certificado raiz (.pem/.crt)
+    #   traceparent: true                        # Envia cabeçalho W3C traceparent por operação para rastreabilidade
+    #   endpoints:                               # Sobrescreva apenas se o gateway usar caminhos diferentes
+    #     sync_path: "/infer/completions"
+    #     async_submit_path: "/infer/async/generate"
+    #     async_progress_path: "/infer/progress/{request_id}"
+    #     async_results_path: "/infer/results/{request_id}"
+    #     async_cancel_path: "/infer/cancel/{request_id}"
 
 # ------------------------------------------------------------------------------
 # 7. SINCRONIZAÇÃO COM GIT / GITLAB

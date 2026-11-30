@@ -154,7 +154,7 @@ annotationsPath: "./annotations"
 docPath: "./docs"
 
 ai:
-  default_provider: "ollama"      # ollama, local, openai, gemini, anthropic, deepseek, qwen, kimi, grok
+  default_provider: "ollama"      # ollama, local, openai, gemini, anthropic, deepseek, qwen, kimi, grok, gateway
   temperature: 0.2
   timeout: 300.0
   max_history_turns: 15           # Chat history turns retained in memory
@@ -179,6 +179,14 @@ ai:
     gemini:
       api_key: "${GEMINI_API_KEY}"
       model: "gemini-2.5-flash"
+    # gateway:                      # Generic Async AI Gateway (any custom provider can also set protocol: "async_gateway")
+    #   protocol: "async_gateway"
+    #   base_url: "${AI_GATEWAY_URL}"
+    #   api_key: "${AI_GATEWAY_TOKEN}"
+    #   model: "${AI_GATEWAY_MODEL}"
+    #   execution_mode: "auto"      # "auto", "sync", "async"
+    #   sync_char_limit: 8000
+    #   tool_calling: "json_schema"
 ```
 
 ### Step 3: Run the Full Pipeline

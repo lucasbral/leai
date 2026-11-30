@@ -29,12 +29,14 @@ leai init -f --lang en-US
 
 ---
 
-## 2. `leai doctor`
+## 2. `leai doctor` (or `leai check`)
 
 Runs automated pre-flight health checks to ensure overall environment integrity.
 
 ```bash
 leai doctor
+# or
+leai check
 ```
 
 ### Parameters & Options:
@@ -48,7 +50,7 @@ leai doctor
 * **Catalog Privileges:** Validates read access on `ALL_TABLES`, `ALL_TAB_COLUMNS`, `ALL_CONSTRAINTS`, `ALL_SOURCE`, and `ALL_SYNONYMS`.
 * **Pipeline Directories:** Verifies existence and write permissions for `rawPath`, `annotationsPath`, `docPath`, and `updates_log_path`.
 * **S3 Storage:** Tests SeaweedFS S3 connectivity and bucket when configured, providing troubleshooting tips on failure.
-* **AI Models:** Checks active AI provider credentials and verifies the model is ready.
+* **AI Models:** Checks active AI provider credentials and verifies the model is ready. For `gateway` / `async_gateway` providers, also inspects JWT token expiration/scopes and performs an active HTTP, TLS (`ca_bundle`), and authentication connectivity check.
 * **GitOps:** Validates active branch and remote Git synchronization status.
 
 > [!TIP]

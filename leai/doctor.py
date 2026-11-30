@@ -61,6 +61,8 @@ def _troubleshoot_ai(err_msg: str, provider: str) -> list[str]:
         tips.append(t("doctor.ai_troubleshoot_api_key", provider=prov_lower.upper()))
     elif prov_lower == "local":
         tips.append(t("doctor.ai_troubleshoot_local"))
+    elif prov_lower == "gateway":
+        tips.append(t("doctor.ai_troubleshoot_gateway"))
     return tips
 
 
@@ -149,6 +151,53 @@ def run_diagnostics(
         out.print(
             f"  [dim]• {t('doctor.ai_timeout_label')}[/dim] [cyan]{cfg.ai.timeout}s[/cyan] | [dim]{t('doctor.ai_temperature_label')}[/dim] [cyan]{cfg.ai.temperature}[/cyan]"
         )
+
+        from leai.ai.async_gateway_client import AsyncGatewayClient, inspect_jwt_token
+
+        if isinstance(client, AsyncGatewayClient):
+            out.print(
+                "  [dim]•[/dim] "
+                + t(
+                    "doctor.ai_gateway_info",
+                    base_url=client.base_url,
+                    mode=client.execution_mode,
+                    limit=client.sync_char_limit,
+                    tools=client.tool_calling,
+                )
+            )
+            jwt_info = inspect_jwt_token(client.api_key)
+            if jwt_info is not None:
+                if jwt_info.get("is_expired"):
+                    has_warnings = True
+                    out.print(f"  {t('doctor.ai_jwt_expired')}")
+                elif jwt_info.get("days_remaining") is not None:
+                    days = jwt_info["days_remaining"]
+                    scopes = jwt_info.get("scopes") or []
+                    scopes_str = f" | scopes: [cyan]{', '.join(scopes)}[/cyan]" if scopes else ""
+                    if days <= 15:
+                        has_warnings = True
+                        out.print(f"  {t('doctor.ai_jwt_expiring', days=days)}")
+                    else:
+                        out.print(f"  [dim]•[/dim] {t('doctor.ai_jwt_valid', days=days, scopes=scopes_str)}")
+
+            conn_res = client.test_connection()
+            if conn_res.get("success"):
+                out.print(f"  {t('doctor.ai_gateway_conn_ok', latency=conn_res.get('latency_ms', 0))}")
+            else:
+                has_errors = True
+                err_type = conn_res.get("error_type", "unknown")
+                err_msg = conn_res.get("error", "Unknown error")
+                out.print(f"  {t('doctor.ai_gateway_conn_fail', error_type=err_type, error=err_msg)}")
+                if err_type == "ca_bundle":
+                    out.print(f"  [yellow]{t('doctor.oracle_tip_label')} {t('doctor.ai_gateway_tip_ca')}[/yellow]")
+                elif err_type == "tls":
+                    out.print(f"  [yellow]{t('doctor.oracle_tip_label')} {t('doctor.ai_gateway_tip_tls')}[/yellow]")
+                elif err_type == "auth":
+                    out.print(f"  [yellow]{t('doctor.oracle_tip_label')} {t('doctor.ai_gateway_tip_auth')}[/yellow]")
+                elif err_type == "network":
+                    out.print(f"  [yellow]{t('doctor.oracle_tip_label')} {t('doctor.ai_gateway_tip_network')}[/yellow]")
+                else:
+                    out.print(f"  [yellow]{t('doctor.oracle_tip_label')} {t('doctor.ai_troubleshoot_gateway')}[/yellow]")
     except Exception as exc:
         has_warnings = True
         err_str = str(exc).strip()

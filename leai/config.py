@@ -23,8 +23,18 @@ DEFAULT_OBJECT_TYPES = [
 ]
 
 
+class GatewayEndpointsConfig(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    sync_path: str = "/infer/completions"
+    async_submit_path: str = "/infer/async/generate"
+    async_progress_path: str = "/infer/progress/{request_id}"
+    async_results_path: str = "/infer/results/{request_id}"
+    async_cancel_path: str = "/infer/cancel/{request_id}"
+
+
 class AIProviderConfig(BaseModel):
     model_config = ConfigDict(extra="ignore")
+    protocol: str | None = None
     api_key: str | None = None
     base_url: str | None = None
     model: str | None = None
@@ -35,6 +45,18 @@ class AIProviderConfig(BaseModel):
     top_p: float | None = None
     keep_alive: str | None = None
     options: dict[str, Any] = Field(default_factory=dict)
+    endpoints: GatewayEndpointsConfig | None = None
+    execution_mode: str = "auto"
+    sync_char_limit: int = 8000
+    sync_timeout: float = 45.0
+    poll_interval: float = 2.5
+    max_poll_time: float = 900.0
+    max_retries: int = 5
+    tool_calling: str = "json_schema"
+    ssl_verify: bool = True
+    ca_bundle: str | None = None
+    traceparent: bool = True
+    headers: dict[str, str] = Field(default_factory=dict)
 
 
 class AIConfig(BaseModel):

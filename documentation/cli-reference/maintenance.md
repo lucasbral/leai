@@ -29,12 +29,14 @@ leai init -f --lang pt-BR
 
 ---
 
-## 2. `leai doctor`
+## 2. `leai doctor` (ou `leai check`)
 
 Executa uma bateria preventiva de testes automatizados para garantir a integridade do ambiente.
 
 ```bash
 leai doctor
+# ou
+leai check
 ```
 
 ### Parâmetros e Opções:
@@ -48,7 +50,7 @@ leai doctor
 * **Permissões de Catálogo:** Valida acesso de leitura em `ALL_TABLES`, `ALL_TAB_COLUMNS`, `ALL_CONSTRAINTS`, `ALL_SOURCE` e `ALL_SYNONYMS`.
 * **Diretórios do Pipeline:** Verifica existência e permissão de escrita em `rawPath`, `annotationsPath`, `docPath` e `updates_log_path`.
 * **Armazenamento S3:** Testa conectividade e bucket do SeaweedFS caso configurado, com dicas de troubleshooting em caso de falha.
-* **Modelos de IA:** Verifica se as credenciais do provedor de IA estão ativas e o modelo pronto para responder.
+* **Modelos de IA:** Verifica se as credenciais do provedor de IA estão ativas e o modelo pronto para responder. Para provedores `gateway` / `async_gateway`, também inspeciona a validade/escopos do token JWT e executa um teste ativo de conectividade HTTP, TLS (`ca_bundle`) e autenticação.
 * **GitOps:** Valida branch ativa e sincronização com repositório remoto Git/GitLab.
 
 > [!TIP]

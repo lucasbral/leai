@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 
 from leai.ai.anthropic_client import AnthropicClient
+from leai.ai.async_gateway_client import AsyncGatewayClient
 from leai.ai.base import BaseLLMClient
 from leai.ai.gemini_client import GeminiClient
 from leai.ai.openai_client import OpenAICompatibleClient
@@ -66,6 +67,12 @@ PROVIDER_DEFAULTS = {
         "base_url": "http://localhost:8000/v1",
         "default_model": "default",
     },
+    "gateway": {
+        "env_key": "AI_GATEWAY_TOKEN",
+        "base_url": "http://localhost:8080/v1/ai-platform",
+        "default_model": "default",
+        "protocol": "async_gateway",
+    },
 }
 
 
@@ -98,7 +105,34 @@ def get_llm_client(
     keep_alive = (p_cfg and p_cfg.keep_alive) if (p_cfg and p_cfg.keep_alive is not None) else config.ai.keep_alive
     options = dict(p_cfg.options) if (p_cfg and p_cfg.options) else {}
 
-    if provider_name == "gemini":
+    protocol = ((p_cfg and p_cfg.protocol) or defaults.get("protocol") or "").lower()
+
+    if protocol == "async_gateway" or provider_name == "gateway":
+        return AsyncGatewayClient(
+            api_key=api_key,
+            model=model,
+            base_url=base_url,
+            temperature=temp,
+            timeout=timeout,
+            num_ctx=num_ctx,
+            max_tokens=max_tokens,
+            top_p=top_p,
+            keep_alive=keep_alive,
+            options=options,
+            endpoints=(p_cfg.endpoints if p_cfg else None),
+            execution_mode=(p_cfg.execution_mode if p_cfg else "auto"),
+            sync_char_limit=(p_cfg.sync_char_limit if p_cfg else 8000),
+            sync_timeout=(p_cfg.sync_timeout if p_cfg else 45.0),
+            poll_interval=(p_cfg.poll_interval if p_cfg else 2.5),
+            max_poll_time=(p_cfg.max_poll_time if p_cfg else 900.0),
+            max_retries=(p_cfg.max_retries if p_cfg else 5),
+            tool_calling=(p_cfg.tool_calling if p_cfg else "json_schema"),
+            ssl_verify=(p_cfg.ssl_verify if p_cfg else True),
+            ca_bundle=(p_cfg.ca_bundle if p_cfg else None),
+            traceparent=(p_cfg.traceparent if p_cfg else True),
+            headers=(p_cfg.headers if p_cfg else None),
+        )
+    elif provider_name == "gemini" or protocol == "gemini":
         return GeminiClient(
             api_key=api_key,
             model=model,

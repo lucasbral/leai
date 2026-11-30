@@ -17,6 +17,7 @@ LEAI features a native, lightweight REST HTTP client, eliminating heavy external
 | **Qwen (Alibaba)** | `qwen` | `DASHSCOPE_API_KEY` | `qwen-plus`, `qwen-max`, `qwen-turbo` |
 | **Moonshot Kimi** | `kimi` | `MOONSHOT_API_KEY` | `moonshot-v1-8k`, `moonshot-v1-32k` |
 | **Grok / xAI** | `grok` or `xai` | `GROK_API_KEY` / `XAI_API_KEY` | `grok-2-latest` |
+| **Async AI Gateway** | `gateway` (or any custom name with `protocol: "async_gateway"`) | `AI_GATEWAY_TOKEN` | Configurable (e.g. `gemma-4-e4b-it`, `default`) |
 
 ---
 
@@ -58,7 +59,37 @@ ai:
       model: "gpt-4o-mini"
       temperature: 0.2
       timeout: 120.0
+
+    # 5. Enterprise Async AI Gateway (any custom provider name can declare protocol: "async_gateway")
+    gateway:
+      protocol: "async_gateway"
+      base_url: "${AI_GATEWAY_URL}"
+      api_key: "${AI_GATEWAY_TOKEN}"
+      model: "${AI_GATEWAY_MODEL}"
+      temperature: 0.05
+      max_tokens: 3072
+      execution_mode: "auto"           # "auto" (sync <= sync_char_limit, else async), "sync", or "async"
+      sync_char_limit: 8000
+      sync_timeout: 45.0
+      poll_interval: 2.5
+      max_poll_time: 900.0
+      max_retries: 5
+      tool_calling: "json_schema"      # "json_schema", "prompt", or "disabled"
+      ssl_verify: true
+      ca_bundle: "${AI_GATEWAY_CA_BUNDLE:-}"
+      traceparent: true
+      endpoints:
+        sync_path: "/infer/completions"
+        async_submit_path: "/infer/async/generate"
+        async_progress_path: "/infer/progress/{request_id}"
+        async_results_path: "/infer/results/{request_id}"
+        async_cancel_path: "/infer/cancel/{request_id}"
 ```
+
+### `async_gateway` Protocol Capabilities
+* **Transparent Sync/Async Routing:** Short prompts use `sync_path`; requests above `sync_char_limit` (or hitting synchronous limits) automatically route to the async queue with polling and timeout cancellation.
+* **Structured Tool Calling (`json_schema`):** Fully compatible with LEAI's agentic loop (`leai chat`, `leai ask`, `leai agent`, `leai workflow`) via message sanitization and strict `json_schema` output.
+* **Enterprise Resilience:** Honors `Retry-After` on HTTP `429`/`503`, safely handles non-JSON edge proxy errors, supports custom `ca_bundle` TLS verification, and emits W3C `traceparent` headers.
 
 ---
 

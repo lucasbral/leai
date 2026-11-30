@@ -82,6 +82,21 @@ ai:
     anthropic:
       api_key: "${ANTHROPIC_API_KEY}"
       model: "claude-3-5-sonnet-20241022"
+    # gateway:                                   # Gateway de IA Assíncrono (ou qualquer nome com protocol: "async_gateway")
+    #   protocol: "async_gateway"
+    #   base_url: "${AI_GATEWAY_URL}"
+    #   api_key: "${AI_GATEWAY_TOKEN}"
+    #   model: "${AI_GATEWAY_MODEL}"
+    #   execution_mode: "auto"                   # "auto", "sync", "async"
+    #   sync_char_limit: 8000
+    #   tool_calling: "json_schema"
+    #   ca_bundle: "${AI_GATEWAY_CA_BUNDLE:-}"
+    #   endpoints:
+    #     sync_path: "/infer/completions"
+    #     async_submit_path: "/infer/async/generate"
+    #     async_progress_path: "/infer/progress/{request_id}"
+    #     async_results_path: "/infer/results/{request_id}"
+    #     async_cancel_path: "/infer/cancel/{request_id}"
 
 # 7. Sincronização com Git / GitLab / GitHub (GitOps)
 git:

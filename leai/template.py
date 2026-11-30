@@ -75,7 +75,7 @@ object_types:
 # 6. AI CONFIGURATION (LLMs for Auto-Enrichment and Chat Copilot)
 # ------------------------------------------------------------------------------
 ai:
-  default_provider: "ollama" # "ollama", "local", "openai", "gemini", "anthropic", "deepseek", "qwen", "kimi", "grok"
+  default_provider: "ollama" # "ollama", "local", "openai", "gemini", "anthropic", "deepseek", "qwen", "kimi", "grok", "gateway"
   temperature: 0.2
   timeout: 300.0
   max_history_turns: 15
@@ -113,6 +113,29 @@ ai:
       api_key: "${GROK_API_KEY}"
       base_url: "https://api.x.ai/v1"
       model: "grok-2-latest"
+    # gateway:                                   # Generic Async AI Gateway (any custom provider name can also use protocol: "async_gateway")
+    #   protocol: "async_gateway"                # Activates strict-contract sync/async gateway client
+    #   base_url: "${AI_GATEWAY_URL}"            # Gateway base URL (e.g. https://gateway.example.com/v1/ai-platform)
+    #   api_key: "${AI_GATEWAY_TOKEN}"           # Bearer service token / JWT
+    #   model: "${AI_GATEWAY_MODEL}"             # Target model identifier served by the gateway
+    #   temperature: 0.05                        # Sampling temperature (forced to 0 for json_schema calls)
+    #   max_tokens: 3072                         # Maximum completion tokens
+    #   execution_mode: "auto"                   # "auto" (sync <= sync_char_limit, else async), "sync", or "async"
+    #   sync_char_limit: 8000                    # Character threshold above which requests route to async queue
+    #   sync_timeout: 45.0                       # Client timeout (seconds) for synchronous inference calls
+    #   poll_interval: 2.5                       # Seconds between async result polling attempts
+    #   max_poll_time: 900.0                     # Maximum wait time (seconds) for async jobs before cancelling
+    #   max_retries: 5                           # Retries on HTTP 429 or 503 with Retry-After
+    #   tool_calling: "json_schema"              # "json_schema" (strict structured tools), "prompt", or "disabled"
+    #   ssl_verify: true                         # Keep true in production; use ca_bundle for custom corporate CAs
+    #   ca_bundle: "${AI_GATEWAY_CA_BUNDLE:-}"   # Optional path to custom CA certificate bundle (.pem/.crt)
+    #   traceparent: true                        # Send W3C traceparent header per operation for traceability
+    #   endpoints:                               # Override if your gateway exposes non-default paths
+    #     sync_path: "/infer/completions"
+    #     async_submit_path: "/infer/async/generate"
+    #     async_progress_path: "/infer/progress/{request_id}"
+    #     async_results_path: "/infer/results/{request_id}"
+    #     async_cancel_path: "/infer/cancel/{request_id}"
 
 # ------------------------------------------------------------------------------
 # 7. GIT SYNCHRONIZATION
@@ -235,7 +258,7 @@ object_types:
 # 6. CONFIGURAÇÃO DE IA (LLMs para Auto-Enriquecimento e Assistente)
 # ------------------------------------------------------------------------------
 ai:
-  default_provider: "ollama" # "ollama", "local", "openai", "gemini", "anthropic", "deepseek", "qwen", "kimi", "grok"
+  default_provider: "ollama" # "ollama", "local", "openai", "gemini", "anthropic", "deepseek", "qwen", "kimi", "grok", "gateway"
   temperature: 0.2
   timeout: 300.0
   max_history_turns: 15
@@ -273,6 +296,29 @@ ai:
       api_key: "${GROK_API_KEY}"
       base_url: "https://api.x.ai/v1"
       model: "grok-2-latest"
+    # gateway:                                   # Gateway de IA Assíncrono genérico (qualquer nome pode usar protocol: "async_gateway")
+    #   protocol: "async_gateway"                # Ativa o cliente de contrato fechado com roteamento sync/async
+    #   base_url: "${AI_GATEWAY_URL}"            # URL base do gateway (ex: https://gateway.exemplo.com/v1/ai-platform)
+    #   api_key: "${AI_GATEWAY_TOKEN}"           # Token Bearer / JWT de serviço
+    #   model: "${AI_GATEWAY_MODEL}"             # Identificador do modelo servido pelo gateway
+    #   temperature: 0.05                        # Temperatura padrão (fixada em 0 em chamadas json_schema)
+    #   max_tokens: 3072                         # Teto de tokens gerados
+    #   execution_mode: "auto"                   # "auto" (sync <= sync_char_limit, senão async), "sync" ou "async"
+    #   sync_char_limit: 8000                    # Limite de caracteres acima do qual roteia para fila assíncrona
+    #   sync_timeout: 45.0                       # Timeout do cliente (segundos) na rota síncrona
+    #   poll_interval: 2.5                       # Intervalo (segundos) entre consultas de resultado assíncrono
+    #   max_poll_time: 900.0                     # Tempo máximo de espera (segundos) antes de cancelar o job
+    #   max_retries: 5                           # Tentativas em HTTP 429 ou 503 respeitando Retry-After
+    #   tool_calling: "json_schema"              # "json_schema" (estruturado), "prompt" ou "disabled"
+    #   ssl_verify: true                         # Mantenha true em produção; use ca_bundle para CA corporativa
+    #   ca_bundle: "${AI_GATEWAY_CA_BUNDLE:-}"   # Caminho opcional para certificado raiz (.pem/.crt)
+    #   traceparent: true                        # Envia cabeçalho W3C traceparent por operação para rastreabilidade
+    #   endpoints:                               # Sobrescreva apenas se o gateway usar caminhos diferentes
+    #     sync_path: "/infer/completions"
+    #     async_submit_path: "/infer/async/generate"
+    #     async_progress_path: "/infer/progress/{request_id}"
+    #     async_results_path: "/infer/results/{request_id}"
+    #     async_cancel_path: "/infer/cancel/{request_id}"
 
 # ------------------------------------------------------------------------------
 # 7. SINCRONIZAÇÃO COM GIT / GITLAB
@@ -595,6 +641,7 @@ def render_canonical_config(data: dict, lang: str = "pt-BR") -> str:
         "qwen",
         "kimi",
         "grok",
+        "gateway",
     ]
     all_provider_keys = list(default_provider_keys)
     for p_key in providers.keys():
