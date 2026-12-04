@@ -71,10 +71,12 @@ class RagSyncStats:
     cataloged: int = 0
     pending: int = 0
     indexed: int = 0
+    skipped: int = 0
     ignored: int = 0
     errors: int = 0
     dry_run: int = 0
     interrupted: bool = False
+    fatal_error: str | None = None
     error_samples: list[tuple[str, str]] = field(default_factory=list)
 
 
@@ -222,6 +224,7 @@ def _load_object_annotation(
     category: str,
     obj_name: str,
     storage: Any = None,
+    annotated_remote: set[tuple[str, str, str]] | None = None,
 ) -> ObjectAnnotation | None:
     if not getattr(cfg.rag, "include_annotations", True):
         return None
@@ -229,10 +232,13 @@ def _load_object_annotation(
     base_dir = (cfg.annotationsPath / schema_name) if schema_name else cfg.annotationsPath
     for folder in folders:
         ann_path = base_dir / folder / f"{obj_name}.yml"
-        if ann_path.exists() or storage is not None:
+        has_remote = storage is not None and (
+            annotated_remote is None or (schema_name.upper(), folder.lower(), obj_name.upper()) in annotated_remote
+        )
+        if ann_path.exists() or has_remote:
             ann = load_annotation(
                 ann_path,
-                storage=storage,
+                storage=storage if has_remote else None,
                 schema_name=schema_name,
                 obj_folder=folder,
                 obj_name=obj_name,
@@ -353,6 +359,7 @@ def build_documents_for_raw_object(
     raw_bytes: bytes,
     *,
     storage: Any = None,
+    annotated_remote: set[tuple[str, str, str]] | None = None,
 ) -> list[RagDocument]:
     """Builds one or more semantically enriched RAG documents for a single RAW object."""
     try:
@@ -364,7 +371,14 @@ def build_documents_for_raw_object(
         return []
 
     schema_name, category, obj_name = _parse_key_parts(item.key)
-    ann = _load_object_annotation(cfg, schema_name, category, obj_name, storage=storage)
+    ann = _load_object_annotation(
+        cfg,
+        schema_name,
+        category,
+        obj_name,
+        storage=storage,
+        annotated_remote=annotated_remote,
+    )
 
     parsed: Any = None
     try:
@@ -594,7 +608,7 @@ def sync_objects_to_rag(
     retry_errors: bool = False,
     dry_run: bool = False,
     on_ready: Callable[[int, int, int], None] | None = None,
-    progress_callback: Callable[[int, int, str, str], None] | None = None,
+    progress_callback: Callable[[int, int, str, str, str | None], None] | None = None,
 ) -> RagSyncStats:
     """Executes full or incremental extraction and indexing of RAW objects into the gateway RAG archive."""
     manifest_path = cfg.rag.manifest_path
@@ -608,60 +622,35 @@ def sync_objects_to_rag(
     )
 
     stats = RagSyncStats(cataloged=len(all_items))
-    candidates: list[tuple[RagDocument, str, str | None]] = []
-    orphan_deletes: list[tuple[str, str | None]] = []
+    items_to_process: list[RawObjectItem] = []
 
     for item in all_items:
         if keys_filter is not None and item.key not in keys_filter:
             continue
-
-        raw_bytes = item.reader()
-        docs = build_documents_for_raw_object(cfg, item, raw_bytes, storage=storage)
-        if not docs:
-            if not dry_run:
-                manifest.set_entry(item.key, sha256="", status="ignorado", error="empty or binary")
-            stats.ignored += 1
-            continue
-
-        active_doc_keys = {d.doc_key for d in docs}
-        for existing_key in manifest.find_related_keys(item.key):
-            if existing_key not in active_doc_keys:
-                old_entry = manifest.get(existing_key)
-                orphan_deletes.append((existing_key, old_entry.get("request_id") if old_entry else None))
-
-        for doc in docs:
-            prev = manifest.get(doc.doc_key)
-            if retry_errors:
-                if not prev or prev.get("status") != "erro":
-                    continue
-            text_hash = compute_sha256(doc.text)
-            if not force and not retry_errors and prev and prev.get("status") == "indexado" and prev.get("sha256") == text_hash:
+        if retry_errors:
+            related = manifest.find_related_keys(item.key)
+            if not any((manifest.get(k) or {}).get("status") == "erro" for k in related):
                 continue
-
-            prev_rid = prev.get("request_id") if prev else None
-            candidates.append((doc, text_hash, prev_rid))
-
-    if not dry_run and orphan_deletes:
-        for orphan_key, orphan_rid in orphan_deletes:
-            if orphan_rid:
-                try:
-                    client.rag_delete(str(orphan_rid))
-                except GatewayAPIError as exc:
-                    if exc.status != 404:
-                        continue
-            manifest.remove_entry(orphan_key)
+        items_to_process.append(item)
 
     if limit > 0:
-        candidates = candidates[:limit]
+        items_to_process = items_to_process[:limit]
 
-    stats.pending = len(candidates)
+    stats.pending = len(items_to_process)
     if on_ready:
-        on_ready(stats.cataloged, stats.pending, stats.ignored)
+        on_ready(stats.cataloged, stats.pending, 0)
 
-    if not candidates:
+    if not items_to_process:
         if not dry_run:
             manifest.save(manifest_path, storage=storage)
         return stats
+
+    annotated_remote: set[tuple[str, str, str]] | None = None
+    if storage is not None and getattr(cfg.rag, "include_annotations", True):
+        try:
+            annotated_remote = storage.list_annotated_objects()
+        except Exception:
+            annotated_remote = None
 
     stop_event = threading.Event()
     prev_sigint = None
@@ -683,66 +672,138 @@ def sync_objects_to_rag(
     worker_count = min(3, max(1, workers if workers is not None else cfg.rag.workers))
     delay_s = max(0.0, float(delay if delay is not None else cfg.rag.delay))
 
-    def _process_one(doc: RagDocument, text_hash: str, prev_rid: str | None) -> str:
+    def _process_item(item: RawObjectItem) -> tuple[str, int, int, str | None]:
         if stop_event.is_set():
-            return "interrupted"
+            return "interrupted", 0, 0, None
 
-        if dry_run:
-            return "dry_run"
-
-        c1 = client.extract_bytes(doc.text.encode("utf-8"), doc.filename, mime_type=doc.mime_type)
-
-        if prev_rid:
-            try:
-                client.rag_delete(prev_rid)
-            except GatewayAPIError as exc:
-                if exc.status != 404:
-                    raise
-
-        res = client.rag_index(c1)
-        manifest.set_entry(
-            doc.doc_key,
-            sha256=text_hash,
-            status="indexado",
-            request_id=res.get("request_id"),
-            trechos=res.get("trechos"),
-            alcance=res.get("alcance"),
+        raw_bytes = item.reader()
+        docs = build_documents_for_raw_object(
+            cfg,
+            item,
+            raw_bytes,
+            storage=storage,
+            annotated_remote=annotated_remote,
         )
-        if delay_s > 0:
-            time.sleep(delay_s)
-        return "indexado"
+        if not docs:
+            if not dry_run:
+                manifest.set_entry(item.key, sha256="", status="ignorado", error="empty or binary")
+            return "ignorado", 0, 0, None
+
+        active_doc_keys = {d.doc_key for d in docs}
+        if not dry_run:
+            for existing_key in manifest.find_related_keys(item.key):
+                if existing_key not in active_doc_keys:
+                    old_entry = manifest.get(existing_key)
+                    old_rid = old_entry.get("request_id") if old_entry else None
+                    if old_rid:
+                        try:
+                            client.rag_delete(str(old_rid))
+                        except GatewayAPIError as exc:
+                            if exc.status != 404:
+                                pass
+                    manifest.remove_entry(existing_key)
+
+        item_indexed = 0
+        item_skipped = 0
+        for doc in docs:
+            if stop_event.is_set():
+                return "interrupted", item_indexed, item_skipped, None
+
+            prev = manifest.get(doc.doc_key)
+            if retry_errors and (not prev or prev.get("status") != "erro"):
+                item_skipped += 1
+                continue
+
+            text_hash = compute_sha256(doc.text)
+            if not force and not retry_errors and prev and prev.get("status") == "indexado" and prev.get("sha256") == text_hash:
+                item_skipped += 1
+                continue
+
+            if dry_run:
+                item_indexed += 1
+                continue
+
+            prev_rid = prev.get("request_id") if prev else None
+            try:
+                c1 = client.extract_bytes(doc.text.encode("utf-8"), doc.filename, mime_type=doc.mime_type)
+                if prev_rid:
+                    try:
+                        client.rag_delete(prev_rid)
+                    except GatewayAPIError as exc:
+                        if exc.status != 404:
+                            raise
+                res = client.rag_index(c1)
+            except GatewayAPIError as exc:
+                manifest.set_entry(
+                    doc.doc_key,
+                    sha256=text_hash,
+                    status="erro",
+                    request_id=prev_rid,
+                    error=str(exc)[:500],
+                )
+                if exc.status in (401, 403):
+                    stop_event.set()
+                    return "fatal", item_indexed, item_skipped, str(exc)
+                raise
+            except Exception as exc:
+                manifest.set_entry(
+                    doc.doc_key,
+                    sha256=text_hash,
+                    status="erro",
+                    request_id=prev_rid,
+                    error=str(exc)[:500],
+                )
+                raise
+
+            manifest.set_entry(
+                doc.doc_key,
+                sha256=text_hash,
+                status="indexado",
+                request_id=res.get("request_id"),
+                trechos=res.get("trechos"),
+                alcance=res.get("alcance"),
+            )
+            item_indexed += 1
+            if delay_s > 0:
+                time.sleep(delay_s)
+
+        if dry_run and item_indexed > 0:
+            return "dry_run", item_indexed, item_skipped, None
+        if item_indexed == 0 and item_skipped > 0:
+            return "skipped", 0, item_skipped, None
+        return "indexado", item_indexed, item_skipped, None
 
     try:
         with ThreadPoolExecutor(max_workers=worker_count) as pool:
-            futures = {
-                pool.submit(_process_one, doc, text_hash, prev_rid): (doc.doc_key, text_hash, prev_rid)
-                for doc, text_hash, prev_rid in candidates
-            }
+            futures = {pool.submit(_process_item, item): item.key for item in items_to_process}
             for idx, future in enumerate(as_completed(futures), start=1):
-                doc_key, text_hash, prev_rid = futures[future]
+                item_key = futures[future]
                 try:
-                    outcome = future.result()
-                    if outcome == "indexado":
-                        stats.indexed += 1
-                    elif outcome == "dry_run":
-                        stats.dry_run += 1
+                    outcome, n_idx, n_skip, detail = future.result()
+                    stats.indexed += n_idx if outcome != "dry_run" else 0
+                    stats.dry_run += n_idx if outcome == "dry_run" else 0
+                    stats.skipped += n_skip
+                    if outcome == "ignorado":
+                        stats.ignored += 1
+                    elif outcome == "fatal":
+                        stats.errors += 1
+                        stats.fatal_error = detail
+                        if detail and len(stats.error_samples) < 10:
+                            stats.error_samples.append((item_key, detail))
+                        if progress_callback:
+                            progress_callback(idx, stats.pending, item_key, "erro", detail)
+                        for pending_fut in futures:
+                            pending_fut.cancel()
+                        break
                     if progress_callback:
-                        progress_callback(idx, stats.pending, doc_key, outcome)
+                        progress_callback(idx, stats.pending, item_key, outcome, detail)
                 except Exception as exc:
                     stats.errors += 1
                     err_str = str(exc)[:500]
-                    if not dry_run:
-                        manifest.set_entry(
-                            doc_key,
-                            sha256=text_hash,
-                            status="erro",
-                            request_id=prev_rid,
-                            error=err_str,
-                        )
                     if len(stats.error_samples) < 10:
-                        stats.error_samples.append((doc_key, err_str))
+                        stats.error_samples.append((item_key, err_str))
                     if progress_callback:
-                        progress_callback(idx, stats.pending, doc_key, "erro")
+                        progress_callback(idx, stats.pending, item_key, "erro", err_str)
 
                 if not dry_run and idx % 20 == 0:
                     manifest.save(manifest_path, storage=storage)

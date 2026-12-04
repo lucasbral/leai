@@ -151,7 +151,7 @@ class TestRagSyncEngine(unittest.TestCase):
 
                 # 2. Incremental load with no changes -> skips everything
                 stats2 = sync_objects_to_rag(cfg, client)
-                self.assertEqual(stats2.pending, 0)
+                self.assertEqual(stats2.skipped, 2)
                 self.assertEqual(stats2.indexed, 0)
 
                 # 3. Modify only EMP.json and filter by delta keys (simulating leai update --rag)
@@ -382,3 +382,37 @@ class TestRagSemanticImprovements(unittest.TestCase):
 
                 manifest = RagManifest.load(cfg.rag.manifest_path)
                 self.assertIsNone(manifest.get("HR/packages/PKG_BIG.json#P_DOIS"))
+
+    def test_fail_fast_aborts_immediately_on_403_scope_error(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            raw_dir = root / "raw" / "HR" / "tables"
+            raw_dir.mkdir(parents=True)
+            for i in range(5):
+                (raw_dir / f"T_{i}.json").write_text(f'{{"name":"T_{i}"}}', encoding="utf-8")
+
+            cfg = LeaiConfig.model_validate(
+                {
+                    "schemas": ["HR"],
+                    "rawPath": str(root / "raw"),
+                    "annotationsPath": str(root / "annotations"),
+                    "docPath": str(root / "docs"),
+                    "updates_log_path": str(root / "logs"),
+                    "rag": {"manifest_path": str(root / ".leai" / "rag_manifest.json"), "workers": 1},
+                }
+            )
+            client = AsyncGatewayClient(api_key="tok", base_url="https://gw.test/v1/ai-platform")
+            calls = 0
+
+            def fail_403(*args, **kwargs):
+                nonlocal calls
+                calls += 1
+                raise _make_http_error(403, {"error": {"code": "forbidden", "message": "Token sem o escopo exigido: extract."}})
+
+            with patch("urllib.request.urlopen", side_effect=fail_403):
+                stats = sync_objects_to_rag(cfg, client)
+
+            self.assertEqual(calls, 1)
+            self.assertEqual(stats.errors, 1)
+            self.assertIsNotNone(stats.fatal_error)
+            self.assertIn("extract", stats.fatal_error or "")

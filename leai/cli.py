@@ -2636,7 +2636,7 @@ def _run_rag_sync_with_progress(
     from leai.rag_sync import sync_objects_to_rag
 
     t_start = time.perf_counter()
-    live_counts = {"ok": 0, "ign": 0, "err": 0}
+    live_counts = {"ok": 0, "skip": 0, "ign": 0, "err": 0}
 
     with Progress(
         SpinnerColumn(),
@@ -2651,9 +2651,9 @@ def _run_rag_sync_with_progress(
         transient=False,
     ) as progress:
         task_id = progress.add_task(
-            f"{label}: scanning...",
+            f"{label}: listing objects...",
             total=None,
-            metrics="ok=0 ign=0 err=0 | 0.00 obj/s",
+            metrics="ok=0 skip=0 ign=0 err=0 | 0.00 obj/s",
         )
 
         def _on_ready(cataloged: int, pending: int, ignored: int) -> None:
@@ -2664,7 +2664,7 @@ def _run_rag_sync_with_progress(
                     total=1,
                     completed=1,
                     description=f"{label}: up to date",
-                    metrics=f"ok=0 ign={ignored} err=0 | 0.00 obj/s",
+                    metrics=f"ok=0 skip=0 ign={ignored} err=0 | 0.00 obj/s",
                 )
             else:
                 progress.update(
@@ -2672,18 +2672,24 @@ def _run_rag_sync_with_progress(
                     total=pending,
                     completed=0,
                     description=f"{label}: starting...",
-                    metrics=f"ok=0 ign={ignored} err=0 | 0.00 obj/s",
+                    metrics=f"ok=0 skip=0 ign={ignored} err=0 | 0.00 obj/s",
                 )
 
-        def _on_progress(done: int, total: int, key: str, outcome: str) -> None:
+        def _on_progress(done: int, total: int, key: str, outcome: str, detail: str | None = None) -> None:
             if outcome in ("indexado", "dry_run"):
                 live_counts["ok"] += 1
+            elif outcome == "skipped":
+                live_counts["skip"] += 1
+            elif outcome == "ignorado":
+                live_counts["ign"] += 1
             elif outcome == "erro":
                 live_counts["err"] += 1
             elapsed = max(0.05, time.perf_counter() - t_start)
             rate = done / elapsed
             short_key = key if len(key) <= 36 else "..." + key[-33:]
-            metrics = f"ok={live_counts['ok']} ign={live_counts['ign']} err={live_counts['err']} | {rate:.2f} obj/s"
+            metrics = (
+                f"ok={live_counts['ok']} skip={live_counts['skip']} ign={live_counts['ign']} err={live_counts['err']} | {rate:.2f} obj/s"
+            )
             progress.update(
                 task_id,
                 completed=done,
@@ -2692,7 +2698,8 @@ def _run_rag_sync_with_progress(
             )
             if verbose:
                 color = "green" if outcome in ("indexado", "dry_run") else ("red" if outcome == "erro" else "dim")
-                progress.console.print(f"  [{color}][{done}/{total}] {key} -> {outcome}[/{color}]")
+                msg_detail = f": {detail}" if (outcome == "erro" and detail) else ""
+                progress.console.print(f"  [{color}][{done}/{total}] {key} -> {outcome}{msg_detail}[/{color}]")
 
         return sync_objects_to_rag(
             cfg,
@@ -2781,11 +2788,15 @@ def rag_sync_command(
     lines = [
         f"[dim]Cataloged RAW objects:[/dim] [cyan]{stats.cataloged}[/cyan]",
         f"[dim]Pending to process:[/dim] [cyan]{stats.pending}[/cyan]",
-        f"[green]✓ Indexed:[/green] [bold]{stats.indexed}[/bold]" + (f" | [cyan]Dry-run: {stats.dry_run}[/cyan]" if dry_run else ""),
+        f"[green]✓ Indexed:[/green] [bold]{stats.indexed}[/bold]"
+        + (f" | [dim]Skipped (unchanged): {stats.skipped}[/dim]" if stats.skipped else "")
+        + (f" | [cyan]Dry-run: {stats.dry_run}[/cyan]" if dry_run else ""),
         f"[dim]• Ignored (empty/binary):[/dim] {stats.ignored}",
         f"[red]✗ Errors:[/red] {stats.errors}" if stats.errors else "[dim]• Errors:[/dim] 0",
         f"[dim]Manifest:[/dim] {cfg.rag.manifest_path} | [dim]Time:[/dim] {elapsed:.2f}s",
     ]
+    if stats.fatal_error:
+        lines.append(f"[bold red]! Aborted immediately (auth/scope error):[/bold red] {stats.fatal_error}")
     if stats.interrupted:
         lines.append("[yellow]! Interrupted by signal — checkpoint saved for incremental resume.[/yellow]")
     if stats.error_samples:
