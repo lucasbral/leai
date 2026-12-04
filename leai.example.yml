@@ -181,6 +181,28 @@ storage:
     incremental: true                              # Se true, calcula hash SHA-256 e só cria novas versões no S3 para objetos modificados
 
 # ------------------------------------------------------------------------------
+# 8.1. SINCRONIZAÇÃO COM ACERVO RAG DO GATEWAY (Opcional)
+# ------------------------------------------------------------------------------
+# rag:
+#   enabled: false                                 # Se true, habilita integração RAG padrão
+#   provider: "gateway"                            # Nome do provider async_gateway em ai.providers
+#   manifest_path: "./.leai/rag_manifest.json"     # Manifesto JSON de checkpoint SHA-256 / request_id
+#   workers: 2                                     # Workers simultâneos na extração/indexação (máx recomendado: 3)
+#   delay: 0.0                                     # Pausa opcional (segundos) entre objetos indexados
+#   sync_on_update: false                          # Se true, 'leai update' indexa o delta no RAG automaticamente
+#   include_annotations: true                      # Mescla anotações YAML (regras, descrições, colunas) no texto RAG
+#   split_packages: true                           # Quebra packages grandes por subprograma para melhor contexto
+#   package_split_threshold: 8000                  # Limite em caracteres para acionar quebra de package
+#   object_types:                                  # Categorias indexadas por padrão (exclui sequences/indexes)
+#     - tables
+#     - views
+#     - mviews
+#     - procedures
+#     - functions
+#     - packages
+#     - triggers
+
+# ------------------------------------------------------------------------------
 # 9. IDIOMA DA INTERFACE, TERMINAL E PROMPTS DE IA (i18n)
 # ------------------------------------------------------------------------------
 # Define o idioma do terminal CLI, TUI interativa, Web Studio e prompts de enriquecimento por IA.

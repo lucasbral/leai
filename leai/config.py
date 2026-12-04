@@ -30,6 +30,15 @@ class GatewayEndpointsConfig(BaseModel):
     async_progress_path: str = "/infer/progress/{request_id}"
     async_results_path: str = "/infer/results/{request_id}"
     async_cancel_path: str = "/infer/cancel/{request_id}"
+    extract_sync_path: str = "/extraction/sync"
+    extract_async_path: str = "/extraction/async"
+    extract_progress_path: str = "/extraction/progress/{request_id}"
+    extract_results_path: str = "/extraction/results/{request_id}"
+    extract_cancel_path: str = "/extraction/cancel/{request_id}"
+    rag_index_path: str = "/rag/indexar"
+    rag_list_path: str = "/rag/documentos"
+    rag_search_path: str = "/rag/buscar"
+    rag_delete_path: str = "/rag/documentos/{request_id}"
 
 
 class AIProviderConfig(BaseModel):
@@ -112,6 +121,40 @@ class WikiJsConfig(BaseModel):
     ssl_verify: bool = True
 
 
+DEFAULT_RAG_OBJECT_TYPES = [
+    "tables",
+    "views",
+    "mviews",
+    "procedures",
+    "functions",
+    "packages",
+    "triggers",
+]
+
+
+class RagConfig(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    enabled: bool = False
+    provider: str = "gateway"
+    manifest_path: Path = Field(default=Path("./.leai/rag_manifest.json"))
+    workers: int = 2
+    delay: float = 0.0
+    sync_on_update: bool = False
+    object_types: list[str] = Field(default_factory=lambda: list(DEFAULT_RAG_OBJECT_TYPES))
+    include_annotations: bool = True
+    split_packages: bool = True
+    package_split_threshold: int = 8000
+
+    @field_validator("object_types", mode="before")
+    @classmethod
+    def _validate_rag_object_types(cls, v: Any) -> list[str]:
+        if v is None:
+            return list(DEFAULT_RAG_OBJECT_TYPES)
+        if isinstance(v, str):
+            return [v.lower()]
+        return [str(item).lower() for item in v]
+
+
 class LeaiConfig(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
@@ -128,6 +171,7 @@ class LeaiConfig(BaseModel):
     git: GitConfig = Field(default_factory=GitConfig)
     storage: StorageConfig = Field(default_factory=StorageConfig)
     wiki: WikiJsConfig = Field(default_factory=WikiJsConfig)
+    rag: RagConfig = Field(default_factory=RagConfig)
     update_check: bool = True
     language: str = Field(default="en-US", description="Interface language: 'en-US' or 'pt-BR'")
     updates_log_path: Path = Field(default=Path("./logs/updates"))
@@ -293,6 +337,8 @@ def load_config(config_path: Path | str = Path("leai.yml")) -> LeaiConfig:
     config.annotationsPath = (resolved_path.parent / config.annotationsPath).resolve()
     if not config.updates_log_path.is_absolute():
         config.updates_log_path = (resolved_path.parent / config.updates_log_path).resolve()
+    if not config.rag.manifest_path.is_absolute():
+        config.rag.manifest_path = (resolved_path.parent / config.rag.manifest_path).resolve()
     config.include = [item.upper() for item in config.include]
     config.exclude = [item.upper() for item in config.exclude]
     config.object_types = [item.lower() for item in config.object_types]

@@ -468,6 +468,8 @@ def update(
     ),
     update_log: bool = typer.Option(True, "--log/--no-log", help="Generate update audit log and manifest files"),
     log_dir: Path | None = typer.Option(None, "--log-dir", help="Directory for update logs (overrides updates_log_path in leai.yml)"),
+    rag: bool = typer.Option(False, "--rag/--no-rag", help="Index updated RAW objects into the AI Gateway RAG archive"),
+    rag_provider: str | None = typer.Option(None, "--rag-provider", help="AI Gateway provider name for RAG sync"),
 ) -> None:
     """Fast incremental update: extracts recently modified objects from Oracle, merges snapshots, syncs annotations, and pushes delta to SeaweedFS."""
     start_time = time.perf_counter()
@@ -538,6 +540,7 @@ def update(
                     "synonyms": 0,
                 }
                 schemas_modified_objects: dict[str, list[dict[str, Any]]] = {}
+                delta_rag_keys: set[str] = set()
 
                 for s_idx, schema_name in enumerate(target_schemas, 1):
                     schema_t0 = time.perf_counter()
@@ -582,6 +585,10 @@ def update(
                                 f"  [dim]• Schema [bold]{schema_name}[/bold]: no modifications in {time_desc} ({schema_dur:.1f}s).[/dim]"
                             )
                             continue
+
+                        from leai.rag_sync import keys_from_schema_metadata
+
+                        delta_rag_keys.update(keys_from_schema_metadata(schema_meta, multi_schema=True))
 
                         console.print(
                             f"  [green]✓[/green] Schema [bold yellow]{schema_name}[/bold yellow]: [bold green]{num_objs} modified object(s)[/bold green] found ({schema_dur:.1f}s)."
@@ -656,6 +663,19 @@ def update(
             if total_s3_skipped > 0 or total_s3_uploaded > 0:
                 bucket_str += f" ([bold green]{total_s3_uploaded} {t('cli.s3_versioned')}[/bold green], [dim]{total_s3_skipped} {t('cli.s3_unchanged')}[/dim])"
             out_paths["SeaweedFS S3"] = bucket_str
+
+        # 3.5. Optional incremental RAG sync for updated objects
+        should_rag = rag or getattr(cfg.rag, "sync_on_update", False)
+        if should_rag and delta_rag_keys:
+            rag_client = _resolve_rag_gateway_client(cfg, rag_provider)
+            rag_stats = _run_rag_sync_with_progress(
+                cfg,
+                rag_client,
+                storage=storage,
+                keys_filter=delta_rag_keys,
+                label="RAG Incremental Sync",
+            )
+            out_paths["RAG Archive Sync"] = f"{rag_stats.indexed} indexed, {rag_stats.ignored} ignored, {rag_stats.errors} errors"
 
         # 4. Generate update audit log and manifest if enabled
         should_log = update_log and getattr(cfg, "generate_update_log", True)
@@ -2583,6 +2603,344 @@ def seaweed_sync_command(
             border_style="green",
         )
     )
+
+
+def _run_rag_sync_with_progress(
+    cfg: LeaiConfig,
+    client: Any,
+    *,
+    storage: Any = None,
+    schemas_filter: list[str] | None = None,
+    object_types_filter: list[str] | None = None,
+    keys_filter: set[str] | None = None,
+    workers: int | None = None,
+    limit: int = 0,
+    delay: float | None = None,
+    force: bool = False,
+    retry_errors: bool = False,
+    dry_run: bool = False,
+    verbose: bool = False,
+    label: str = "RAG Sync",
+):
+    from rich.progress import (
+        BarColumn,
+        MofNCompleteColumn,
+        Progress,
+        SpinnerColumn,
+        TaskProgressColumn,
+        TextColumn,
+        TimeElapsedColumn,
+        TimeRemainingColumn,
+    )
+
+    from leai.rag_sync import sync_objects_to_rag
+
+    t_start = time.perf_counter()
+    live_counts = {"ok": 0, "ign": 0, "err": 0}
+
+    with Progress(
+        SpinnerColumn(),
+        TextColumn("[bold cyan]{task.description}"),
+        BarColumn(bar_width=28),
+        MofNCompleteColumn(),
+        TaskProgressColumn(),
+        TextColumn("[dim]•[/dim] {task.fields[metrics]}"),
+        TimeElapsedColumn(),
+        TimeRemainingColumn(),
+        console=console,
+        transient=False,
+    ) as progress:
+        task_id = progress.add_task(
+            f"{label}: scanning...",
+            total=None,
+            metrics="ok=0 ign=0 err=0 | 0.00 obj/s",
+        )
+
+        def _on_ready(cataloged: int, pending: int, ignored: int) -> None:
+            live_counts["ign"] = ignored
+            if pending == 0:
+                progress.update(
+                    task_id,
+                    total=1,
+                    completed=1,
+                    description=f"{label}: up to date",
+                    metrics=f"ok=0 ign={ignored} err=0 | 0.00 obj/s",
+                )
+            else:
+                progress.update(
+                    task_id,
+                    total=pending,
+                    completed=0,
+                    description=f"{label}: starting...",
+                    metrics=f"ok=0 ign={ignored} err=0 | 0.00 obj/s",
+                )
+
+        def _on_progress(done: int, total: int, key: str, outcome: str) -> None:
+            if outcome in ("indexado", "dry_run"):
+                live_counts["ok"] += 1
+            elif outcome == "erro":
+                live_counts["err"] += 1
+            elapsed = max(0.05, time.perf_counter() - t_start)
+            rate = done / elapsed
+            short_key = key if len(key) <= 36 else "..." + key[-33:]
+            metrics = f"ok={live_counts['ok']} ign={live_counts['ign']} err={live_counts['err']} | {rate:.2f} obj/s"
+            progress.update(
+                task_id,
+                completed=done,
+                description=f"{label}: {short_key}",
+                metrics=metrics,
+            )
+            if verbose:
+                color = "green" if outcome in ("indexado", "dry_run") else ("red" if outcome == "erro" else "dim")
+                progress.console.print(f"  [{color}][{done}/{total}] {key} -> {outcome}[/{color}]")
+
+        return sync_objects_to_rag(
+            cfg,
+            client,
+            storage=storage,
+            schemas_filter=schemas_filter,
+            object_types_filter=object_types_filter,
+            keys_filter=keys_filter,
+            workers=workers,
+            limit=limit,
+            delay=delay,
+            force=force,
+            retry_errors=retry_errors,
+            dry_run=dry_run,
+            on_ready=_on_ready,
+            progress_callback=_on_progress,
+        )
+
+
+def _resolve_rag_gateway_client(cfg: LeaiConfig, provider_override: str | None = None):
+    from leai.ai.async_gateway_client import AsyncGatewayClient
+
+    target = provider_override or getattr(cfg.rag, "provider", None) or "gateway"
+    client = get_llm_client(cfg, provider_override=target)
+    if not isinstance(client, AsyncGatewayClient):
+        console.print(
+            f"[red]Error:[/red] Provider '{target}' is not an async_gateway client. "
+            "Configure a provider with protocol: 'async_gateway' in leai.yml."
+        )
+        raise typer.Exit(code=1)
+    if not client.api_key:
+        console.print(f"[red]Error:[/red] API token is missing for RAG gateway provider '{target}'.")
+        raise typer.Exit(code=1)
+    return client
+
+
+rag_app = typer.Typer(help="Load, search, and manage RAW database objects in the AI Gateway RAG archive.")
+app.add_typer(rag_app, name="rag")
+
+
+@rag_app.command("sync")
+def rag_sync_command(
+    config: Path = typer.Option(Path("leai.yml"), "--config", "-c", help="Path to leai.yml"),
+    schemas: list[str] = typer.Option(None, "--schema", "--schemas", "-s", help="Filter by schema name(s)"),
+    object_types: list[str] = typer.Option(None, "--object-type", "-t", help="Filter by object type(s) (e.g. tables, views, procedures)"),
+    provider: str | None = typer.Option(None, "--provider", "-p", help="AI Gateway provider name (overrides rag.provider)"),
+    workers: int | None = typer.Option(None, "--workers", "-w", help="Concurrent workers (default from config: 2, max: 3)"),
+    limit: int = typer.Option(0, "--limit", "-l", help="Maximum number of objects to process (0 = all)"),
+    delay: float | None = typer.Option(None, "--delay", help="Optional pause in seconds after each indexed object"),
+    force: bool = typer.Option(False, "--force", "-F", help="Re-index all objects even if SHA-256 is unchanged"),
+    retry_errors: bool = typer.Option(False, "--retry-errors", help="Process only objects that failed in previous runs"),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Read and validate objects without calling the AI Gateway"),
+    seaweed: bool = typer.Option(False, "--seaweed", "-W", help="Read RAW objects and persist RAG manifest in SeaweedFS S3"),
+    verbose: bool = typer.Option(False, "--verbose", "-v", help="Print each processed object in real time"),
+) -> None:
+    """Full or incremental load of RAW database objects into the AI Gateway RAG archive."""
+    start_time = time.perf_counter()
+    try:
+        cfg = load_config(config)
+    except ConfigError as exc:
+        console.print(f"[red]Config error:[/red] {exc}")
+        raise typer.Exit(code=1)
+
+    storage = _resolve_storage(cfg, seaweed)
+    client = None if dry_run else _resolve_rag_gateway_client(cfg, provider)
+    source_label = f"SeaweedFS ({cfg.storage.seaweedfs.bucket})" if storage else str(cfg.rawPath)
+    console.print(f"[cyan]RAG Sync Source:[/cyan] {source_label}")
+
+    stats = _run_rag_sync_with_progress(
+        cfg,
+        client,
+        storage=storage,
+        schemas_filter=schemas,
+        object_types_filter=object_types,
+        workers=workers,
+        limit=limit,
+        delay=delay,
+        force=force,
+        retry_errors=retry_errors,
+        dry_run=dry_run,
+        verbose=verbose,
+        label="RAG Sync",
+    )
+
+    elapsed = time.perf_counter() - start_time
+    lines = [
+        f"[dim]Cataloged RAW objects:[/dim] [cyan]{stats.cataloged}[/cyan]",
+        f"[dim]Pending to process:[/dim] [cyan]{stats.pending}[/cyan]",
+        f"[green]✓ Indexed:[/green] [bold]{stats.indexed}[/bold]" + (f" | [cyan]Dry-run: {stats.dry_run}[/cyan]" if dry_run else ""),
+        f"[dim]• Ignored (empty/binary):[/dim] {stats.ignored}",
+        f"[red]✗ Errors:[/red] {stats.errors}" if stats.errors else "[dim]• Errors:[/dim] 0",
+        f"[dim]Manifest:[/dim] {cfg.rag.manifest_path} | [dim]Time:[/dim] {elapsed:.2f}s",
+    ]
+    if stats.interrupted:
+        lines.append("[yellow]! Interrupted by signal — checkpoint saved for incremental resume.[/yellow]")
+    if stats.error_samples:
+        lines.append("\n[bold red]Sample errors:[/bold red]")
+        for err_key, err_msg in stats.error_samples[:5]:
+            lines.append(f"  [red]• {err_key}:[/red] {err_msg}")
+
+    console.print(
+        Panel(
+            "\n".join(lines),
+            title="[bold green]RAG Sync Summary[/bold green]"
+            if not stats.errors
+            else "[bold yellow]RAG Sync Completed with Errors[/bold yellow]",
+            border_style="green" if not stats.errors else "yellow",
+        )
+    )
+    if stats.errors:
+        raise typer.Exit(code=1)
+
+
+@rag_app.command("status")
+def rag_status_command(
+    config: Path = typer.Option(Path("leai.yml"), "--config", "-c", help="Path to leai.yml"),
+    remote: bool = typer.Option(False, "--remote", "-r", help="Also list documents currently indexed on the remote gateway"),
+    provider: str | None = typer.Option(None, "--provider", "-p", help="AI Gateway provider name"),
+    seaweed: bool = typer.Option(False, "--seaweed", "-W", help="Read RAG manifest from SeaweedFS S3 if not local"),
+) -> None:
+    """Shows local RAG manifest checkpoint statistics and optionally remote indexed documents."""
+    try:
+        cfg = load_config(config)
+    except ConfigError as exc:
+        console.print(f"[red]Config error:[/red] {exc}")
+        raise typer.Exit(code=1)
+
+    from leai.rag_sync import RagManifest
+
+    storage = _resolve_storage(cfg, seaweed)
+    manifest = RagManifest.load(cfg.rag.manifest_path, storage=storage)
+    summary = manifest.summary()
+
+    console.print(
+        Panel(
+            f"[dim]Manifest:[/dim] {cfg.rag.manifest_path}\n"
+            f"[cyan]Total tracked:[/cyan] {summary['total']}\n"
+            f"[green]Indexed:[/green] {summary['indexado']}\n"
+            f"[dim]Ignored:[/dim] {summary['ignorado']}\n"
+            f"[red]Errors:[/red] {summary['erro']}",
+            title="[bold cyan]RAG Checkpoint Status[/bold cyan]",
+            border_style="cyan",
+        )
+    )
+
+    if remote:
+        client = _resolve_rag_gateway_client(cfg, provider)
+        docs = client.rag_list_all()
+        table = Table(title=f"Remote RAG Documents ({len(docs)})")
+        table.add_column("request_id", style="cyan")
+        table.add_column("arquivo", style="green")
+        table.add_column("trechos", justify="right")
+        table.add_column("alcance", style="yellow")
+        for d in docs[:100]:
+            table.add_row(str(d.get("request_id", "")), str(d.get("arquivo", "")), str(d.get("trechos", "")), str(d.get("alcance", "")))
+        console.print(table)
+        if len(docs) > 100:
+            console.print(f"[dim]... showing first 100 of {len(docs)} documents.[/dim]")
+
+
+@rag_app.command("search")
+def rag_search_command(
+    query: str = typer.Argument(..., help="Search query text"),
+    config: Path = typer.Option(Path("leai.yml"), "--config", "-c", help="Path to leai.yml"),
+    top_k: int = typer.Option(5, "--top-k", "-k", help="Number of chunks to return (1-50)"),
+    min_score: float | None = typer.Option(None, "--min-score", help="Minimum similarity score (-1 to 1)"),
+    provider: str | None = typer.Option(None, "--provider", "-p", help="AI Gateway provider name"),
+) -> None:
+    """Searches indexed chunks in the AI Gateway RAG archive."""
+    try:
+        cfg = load_config(config)
+    except ConfigError as exc:
+        console.print(f"[red]Config error:[/red] {exc}")
+        raise typer.Exit(code=1)
+
+    client = _resolve_rag_gateway_client(cfg, provider)
+    res = client.rag_search(query, top_k=top_k, min_score=min_score)
+    chunks = res.get("trechos") or []
+    console.print(
+        f"[cyan]Archive:[/cyan] {res.get('acervo', '-')} | [cyan]Scope:[/cyan] {res.get('alcance', '-')} | [cyan]Results:[/cyan] {len(chunks)}"
+    )
+    for idx, ch in enumerate(chunks, start=1):
+        score = ch.get("score", 0.0)
+        arquivo = ch.get("arquivo", "-")
+        pagina = ch.get("pagina", "-")
+        conteudo = (ch.get("conteudo") or "").strip()
+        console.print(Panel(conteudo, title=f"[{idx}] {arquivo} (p. {pagina}) — score {score:.4f}", border_style="blue"))
+
+
+@rag_app.command("clean")
+def rag_clean_command(
+    config: Path = typer.Option(Path("leai.yml"), "--config", "-c", help="Path to leai.yml"),
+    request_id: str | None = typer.Option(None, "--request-id", help="Delete a specific document by request_id"),
+    all_docs: bool = typer.Option(False, "--all", help="Delete ALL documents indexed by this credential"),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation prompt"),
+    provider: str | None = typer.Option(None, "--provider", "-p", help="AI Gateway provider name"),
+    seaweed: bool = typer.Option(False, "--seaweed", "-W", help="Also update RAG manifest in SeaweedFS S3"),
+) -> None:
+    """Removes indexed documents from the AI Gateway RAG archive and updates the local manifest."""
+    if not request_id and not all_docs:
+        console.print("[red]Error:[/red] Specify --request-id <ID> or --all.")
+        raise typer.Exit(code=1)
+
+    try:
+        cfg = load_config(config)
+    except ConfigError as exc:
+        console.print(f"[red]Config error:[/red] {exc}")
+        raise typer.Exit(code=1)
+
+    from leai.ai.async_gateway_client import GatewayAPIError
+    from leai.rag_sync import RagManifest
+
+    storage = _resolve_storage(cfg, seaweed)
+    client = _resolve_rag_gateway_client(cfg, provider)
+    manifest = RagManifest.load(cfg.rag.manifest_path, storage=storage)
+
+    if request_id:
+        res = client.rag_delete(request_id)
+        manifest.remove_by_request_id(request_id)
+        manifest.save(cfg.rag.manifest_path, storage=storage)
+        console.print(f"[green]✓ Removed {res.get('trechos_removidos', 0)} chunk(s) for {request_id}.[/green]")
+        return
+
+    docs = client.rag_list_all()
+    if not docs:
+        console.print("[dim]No remote documents found for this credential.[/dim]")
+        return
+
+    if not yes:
+        confirm = typer.confirm(f"Remove ALL {len(docs)} document(s) from the RAG archive?")
+        if not confirm:
+            raise typer.Abort()
+
+    removed = 0
+    for d in docs:
+        rid = d.get("request_id")
+        if not rid:
+            continue
+        try:
+            client.rag_delete(str(rid))
+            manifest.remove_by_request_id(str(rid))
+            removed += 1
+        except GatewayAPIError as exc:
+            if exc.status != 404:
+                console.print(f"[yellow]Warning deleting {rid}: {exc}[/yellow]")
+
+    manifest.save(cfg.rag.manifest_path, storage=storage)
+    console.print(f"[green]✓ Removed {removed} document(s) from the RAG archive.[/green]")
 
 
 if __name__ == "__main__":

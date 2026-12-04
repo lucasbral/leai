@@ -76,3 +76,24 @@ leai changes --days 30 -u HR
 | `-c`, `--config PATH` | Option | `leai.yml` | Path to `leai.yml`. |
 | `--seaweed` | Flag | `False` | Audits snapshots stored in remote S3 bucket. |
 | `--no-cache` | Flag | `False` | Avoids writing snapshots to local disk. |
+
+---
+
+## 4. `leai rag` & `leai update --rag`
+
+Manages full and incremental loading of `RAW` database objects into an `async_gateway` RAG archive, using a SHA-256 JSON checkpoint manifest (`.leai/rag_manifest.json`). By default, indexes `tables`, `views`, `mviews`, `procedures`, `functions`, `packages`, and `triggers` (rendering tables/views with YAML annotations as clean Markdown and splitting large packages by subprogram).
+
+```bash
+# Full or incremental sync of RAW objects (local or --seaweed)
+leai rag sync --workers 2
+leai rag sync --seaweed --retry-errors
+
+# Checkpoint status and remote indexed documents
+leai rag status --remote
+
+# Semantic search in the RAG archive
+leai rag search "contract validity rule" --top-k 5
+
+# Incremental Oracle -> RAW -> RAG update in one command
+leai update --hours 24 --rag
+```

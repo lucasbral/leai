@@ -90,6 +90,7 @@ ai:
 * **Roteamento Sync/Async Transparente:** Chamadas curtas usam `sync_path`; requisições acima de `sync_char_limit` (ou que excedam o limite síncrono) são roteadas automaticamente para a fila assíncrona com polling e cancelamento em timeout.
 * **Tool Calling Estruturado (`json_schema`):** Compatível com todo o loop agêntico (`leai chat`, `leai ask`, `leai agent`, `leai workflow`), traduzindo histórico de ferramentas e forçando saída JSON estrita.
 * **Resiliência Corporativa:** Respeita `Retry-After` em HTTP `429`/`503`, trata respostas não-JSON de proxies de borda, suporta `ca_bundle` TLS customizado e envia cabeçalho W3C `traceparent`.
+* **Carga e Busca no Acervo RAG (`leai rag` e `leai update --rag`):** Suporta os escopos `extract` e `rag` para carga full/incremental de objetos `RAW` (local ou SeaweedFS S3) com checkpoint SHA-256 em manifesto JSON (`.leai/rag_manifest.json`).
 
 ---
 

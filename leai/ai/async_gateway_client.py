@@ -7,6 +7,7 @@ import secrets
 import ssl
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any
 
@@ -186,9 +187,9 @@ class AsyncGatewayClient(BaseLLMClient):
     def _new_traceparent() -> str:
         return f"00-{secrets.token_hex(16)}-{secrets.token_hex(8)}-01"
 
-    def _build_headers(self, traceparent: str | None = None) -> dict[str, str]:
+    def _build_headers(self, traceparent: str | None = None, content_type: str = "application/json") -> dict[str, str]:
         req_headers = {
-            "Content-Type": "application/json",
+            "Content-Type": content_type,
             "User-Agent": "LEAI-CLI",
         }
         req_headers.update(self.extra_headers)
@@ -198,19 +199,19 @@ class AsyncGatewayClient(BaseLLMClient):
             req_headers["traceparent"] = traceparent
         return req_headers
 
-    def _request_json(
+    def _request_raw(
         self,
         method: str,
         path: str,
         *,
-        payload: dict[str, Any] | None = None,
+        body_bytes: bytes | None = None,
+        content_type: str = "application/json",
         timeout: float = 60.0,
         accept_statuses: tuple[int, ...] = (),
         traceparent: str | None = None,
     ) -> dict[str, Any] | None:
         clean_path = path if path.startswith("/") else f"/{path}"
         url = f"{self.base_url}{clean_path}"
-        body_bytes = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
         ssl_ctx = self._build_ssl_context()
         wait = 1
 
@@ -218,7 +219,7 @@ class AsyncGatewayClient(BaseLLMClient):
             req = urllib.request.Request(
                 url,
                 data=body_bytes,
-                headers=self._build_headers(traceparent=traceparent),
+                headers=self._build_headers(traceparent=traceparent, content_type=content_type),
                 method=method.upper(),
             )
             try:
@@ -272,6 +273,27 @@ class AsyncGatewayClient(BaseLLMClient):
                 raise RuntimeError(f"Connection error with AI gateway ({self.base_url}): {exc.reason}") from exc
 
         raise RuntimeError(f"AI gateway request exhausted retries ({method} {clean_path})")
+
+    def _request_json(
+        self,
+        method: str,
+        path: str,
+        *,
+        payload: dict[str, Any] | None = None,
+        timeout: float = 60.0,
+        accept_statuses: tuple[int, ...] = (),
+        traceparent: str | None = None,
+    ) -> dict[str, Any] | None:
+        body_bytes = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
+        return self._request_raw(
+            method,
+            path,
+            body_bytes=body_bytes,
+            content_type="application/json",
+            timeout=timeout,
+            accept_statuses=accept_statuses,
+            traceparent=traceparent,
+        )
 
     @staticmethod
     def _sanitize_messages(
@@ -681,3 +703,171 @@ class AsyncGatewayClient(BaseLLMClient):
                 "error": str(exc),
                 "traceparent": traceparent,
             }
+
+    @staticmethod
+    def _encode_multipart_file(field_name: str, filename: str, content: bytes, mime_type: str) -> tuple[bytes, str]:
+        boundary = f"----LeaiBoundary{secrets.token_hex(12)}"
+        safe_name = filename.replace('"', "_")
+        lines = [
+            f"--{boundary}\r\n".encode("utf-8"),
+            f'Content-Disposition: form-data; name="{field_name}"; filename="{safe_name}"\r\n'.encode("utf-8"),
+            f"Content-Type: {mime_type}\r\n\r\n".encode("utf-8"),
+            content,
+            f"\r\n--{boundary}--\r\n".encode("utf-8"),
+        ]
+        return b"".join(lines), f"multipart/form-data; boundary={boundary}"
+
+    def _extract_async(
+        self,
+        body_bytes: bytes,
+        content_type: str,
+        *,
+        traceparent: str | None = None,
+    ) -> dict[str, Any]:
+        accepted = self._request_raw(
+            "POST",
+            self.endpoints.extract_async_path,
+            body_bytes=body_bytes,
+            content_type=content_type,
+            timeout=120.0,
+            traceparent=traceparent,
+        )
+        if not accepted or "request_id" not in accepted:
+            raise RuntimeError(f"Invalid async extraction response from AI gateway: {accepted}")
+
+        rid = str(accepted["request_id"])
+        self.last_request_id = rid
+        results_path = self.endpoints.extract_results_path.format(request_id=rid)
+        cancel_path = self.endpoints.extract_cancel_path.format(request_id=rid)
+        poll_s = max(3.0, self.poll_interval)
+        deadline = time.monotonic() + self.max_poll_time
+
+        try:
+            while time.monotonic() < deadline:
+                time.sleep(poll_s)
+                res = self._request_json("GET", results_path, timeout=30.0, traceparent=traceparent)
+                if not isinstance(res, dict):
+                    continue
+                status = res.get("status")
+                if status == "success":
+                    resultado = res.get("resultado")
+                    if not isinstance(resultado, dict):
+                        raise RuntimeError(f"Extraction {rid} succeeded without result payload.")
+                    return resultado
+                if status in ("error", "cancelled", "canceled"):
+                    raise RuntimeError(f"Extraction {rid} terminated with status '{status}'.")
+        except (KeyboardInterrupt, Exception) as exc:
+            if not isinstance(exc, RuntimeError):
+                try:
+                    self._request_json("POST", cancel_path, timeout=15.0, traceparent=traceparent)
+                except Exception:
+                    pass
+            raise
+
+        try:
+            self._request_json("POST", cancel_path, timeout=15.0, traceparent=traceparent)
+        except Exception:
+            pass
+        raise TimeoutError(f"AI gateway extraction job {rid} timed out after {self.max_poll_time}s")
+
+    def extract_bytes(
+        self,
+        content: bytes,
+        filename: str,
+        mime_type: str = "text/plain",
+        *,
+        force_async: bool = False,
+    ) -> dict[str, Any]:
+        """Extracts text from raw bytes via sync/async gateway endpoints and returns contract C1."""
+        traceparent = self._new_traceparent() if self.traceparent_enabled else None
+        self.last_traceparent = traceparent
+        self.last_request_id = None
+
+        body_bytes, content_type = self._encode_multipart_file("file", filename, content, mime_type)
+        sync_byte_limit = 20_000_000
+
+        if not force_async and len(content) <= sync_byte_limit:
+            try:
+                res = self._request_raw(
+                    "POST",
+                    self.endpoints.extract_sync_path,
+                    body_bytes=body_bytes,
+                    content_type=content_type,
+                    timeout=60.0,
+                    traceparent=traceparent,
+                )
+                if isinstance(res, dict):
+                    if res.get("request_id"):
+                        self.last_request_id = str(res["request_id"])
+                    return res
+            except GatewayAPIError as exc:
+                if exc.status not in (413, 504):
+                    raise
+
+        return self._extract_async(body_bytes, content_type, traceparent=traceparent)
+
+    def rag_index(self, extraction_result: dict[str, Any], *, timeout: float = 300.0) -> dict[str, Any]:
+        """Indexes a C1 extraction payload into the gateway RAG archive."""
+        traceparent = self._new_traceparent() if self.traceparent_enabled else None
+        self.last_traceparent = traceparent
+        res = self._request_json(
+            "POST",
+            self.endpoints.rag_index_path,
+            payload={"resultado": extraction_result},
+            timeout=timeout,
+            traceparent=traceparent,
+        )
+        return res or {}
+
+    def rag_list(self, limit: int = 100, after: str | None = None) -> dict[str, Any]:
+        """Lists documents indexed by the active credential in the RAG archive."""
+        traceparent = self._new_traceparent() if self.traceparent_enabled else None
+        self.last_traceparent = traceparent
+        params: dict[str, Any] = {"limite": max(1, min(500, int(limit)))}
+        if after:
+            params["apos"] = after
+        query = urllib.parse.urlencode(params)
+        sep = "&" if "?" in self.endpoints.rag_list_path else "?"
+        res = self._request_json(
+            "GET",
+            f"{self.endpoints.rag_list_path}{sep}{query}",
+            timeout=30.0,
+            traceparent=traceparent,
+        )
+        return res or {"documentos": [], "proximo": None}
+
+    def rag_list_all(self, limit: int = 100) -> list[dict[str, Any]]:
+        """Paginates through all documents indexed by the active credential."""
+        docs: list[dict[str, Any]] = []
+        cursor: str | None = None
+        while True:
+            page = self.rag_list(limit=limit, after=cursor)
+            docs.extend(page.get("documentos") or [])
+            cursor = page.get("proximo")
+            if not cursor:
+                break
+        return docs
+
+    def rag_search(self, query: str, top_k: int = 5, min_score: float | None = None) -> dict[str, Any]:
+        """Searches chunks in the gateway RAG archive."""
+        traceparent = self._new_traceparent() if self.traceparent_enabled else None
+        self.last_traceparent = traceparent
+        payload: dict[str, Any] = {"consulta": query, "top_k": max(1, min(50, int(top_k)))}
+        if min_score is not None:
+            payload["score_minimo"] = float(min_score)
+        res = self._request_json(
+            "POST",
+            self.endpoints.rag_search_path,
+            payload=payload,
+            timeout=30.0,
+            traceparent=traceparent,
+        )
+        return res or {"total": 0, "trechos": []}
+
+    def rag_delete(self, request_id: str) -> dict[str, Any]:
+        """Removes all chunks of a document from the gateway RAG archive by request_id."""
+        traceparent = self._new_traceparent() if self.traceparent_enabled else None
+        self.last_traceparent = traceparent
+        path = self.endpoints.rag_delete_path.format(request_id=urllib.parse.quote(request_id, safe=""))
+        res = self._request_json("DELETE", path, timeout=30.0, traceparent=traceparent)
+        return res or {}
